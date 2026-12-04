@@ -35,3 +35,19 @@ class Row(BaseModel):
         populate_by_name=True,
         frozen=True,
     )
+
+
+# --- slice FindProductsToManage ---
+
+
+class ProductsUnderManagementRow(Row):
+    """list-view ProductsUnderManagement (slice FindProductsToManage): one row per productId."""
+
+    product_id: UUID
+    sku: str
+    brand: str
+    name: str
+    lifecycle_state: str
+    specified: bool
+    review: str
+    replacement_product_id: UUID | None = None
