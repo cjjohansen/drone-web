@@ -1,0 +1,20 @@
+{
+  "kit": "python-fastapi",
+  "package": "product_data_read",
+  "project": "product-data-read",
+  "title": "Drone Web Product Data: read side (Python)",
+  "databaseUrl": "postgresql+psycopg://kairos:kairos@localhost:5432/productlifecycle",
+  "contract": "contract/openapi.json",
+  "csharpApp": "../product-lifecycle-app",
+  "csharpProject": "../product-lifecycle-app/src/ProductLifecycle.csproj",
+  "roles": [
+    {
+      "role": "product-lifecycle-manager",
+      "actor": "ProductLifecycleManager",
+      "person": {
+        "id": "8d0c6f4e-2b1a-4c3d-9e5f-0a1b2c3d4e51",
+        "name": "Demo product lifecycle manager"
+      }
+    }
+  ]
+}
