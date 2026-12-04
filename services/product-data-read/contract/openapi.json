@@ -1,0 +1,2001 @@
+{
+  "openapi": "3.2.0",
+  "info": {
+    "title": "ProductLifecycle",
+    "description": "A product goes from draft through Governance review to the shop, changes while it is sold only after review, and is discontinued and replaced, again after review.",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "http://localhost:5080",
+      "description": "Local run: dotnet run --project src (Development)."
+    }
+  ],
+  "paths": {
+    "/product-data/product-details/{productId}": {
+      "get": {
+        "tags": [
+          "ProductData"
+        ],
+        "summary": "The manager picks a product from the ProductAdminList and sees all of it on one page: identity, details, specifications, lifecycle state, the latest change request and the replacement. The page is the product's task menu. Its tasks are the command screens that change a product: SpecificationsForm (RecordSpecifications), ProductChangeForm (RequestProductChange), PublishProductForm (PublishProduct), ProductDetailsForm (ReviseProductDetails), DiscontinueProductForm (DiscontinueProduct) and ReplacementForm (LinkReplacementProduct). Each task starts with the page's productId. No field on the page is edited directly (drone-web D-038). ADDR: align/activity-steps.md JS1 (\"Search/details projections update\", \"Product detail replacement section updates\"); design/api-design.md has no operation that reads one product (proposed).",
+        "description": "A single view: one row per productId.\n\nUpdated by ProductDrafted, ProductSpecificationsRecorded, ProductChangeRequested, ProductChangeCleared, ProductChangeRefused, ProductChangeExpired, ProductPublished, ProductDetailsRevised, ReleasedSpecificationsApplied, ReleasedDetailsApplied, ProductDiscontinued and ReplacementProductLinked.",
+        "operationId": "ProductDetails",
+        "parameters": [
+          {
+            "name": "productId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ProductDetails row with this productId.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductDetailsRow"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No ProductDetails row has this productId."
+          }
+        }
+      }
+    },
+    "/product-data/revise-product-details": {
+      "post": {
+        "tags": [
+          "ProductData"
+        ],
+        "summary": "The manager changes the name or the short description of a draft or a discontinued product (CJ D4a); the change applies at once. On an active product the manager asks for a details change (RequestProductChange), and after the release Product Data applies the name and short description of the request (ApplyReleasedDetails, drone-web D-042); this form refuses it, even after a release. Specifications change through RecordSpecifications. ADDR: JS1 \"Update product core attributes\"; updateProductAttributes() on a draft or a discontinued product (200 OK).",
+        "description": "Sent from the screen ProductDetailsForm by the ProductLifecycleManager.\n\nRecords ProductDetailsRevised. A manager changed the name or the short description of a draft or a discontinued product. A change on an active product is ReleasedDetailsApplied.",
+        "operationId": "ReviseProductDetails",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviseProductDetails"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Recorded ProductDetailsRevised. A manager changed the name or the short description of a draft or a discontinued product. A change on an active product is ReleasedDetailsApplied. The command mints no id, so the reply has no body.",
+            "headers": {
+              "Kairos-Position": {
+                "description": "The store position of the last event this request appended. A client waits until the live-view hub announces a view at this position or later, then reads the view.",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A request field is left out, null or of the wrong type, or an id is empty (productId; an empty id is never stored): the request is refused before the decision, and nothing is recorded. The errors name each broken field, never the value sent.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Rejected by the decision. The problem title names the error: ProductUnknown or ReviewRequired. Or ConcurrencyConflict: other requests changed the facts that this decision reads, again on each retry; nothing was recorded, and the request can be sent again.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "ProductUnknown": {
+                    "summary": "ProductUnknown",
+                    "value": {
+                      "title": "ProductUnknown",
+                      "status": 409,
+                      "detail": "No product was drafted under this id."
+                    }
+                  },
+                  "ReviewRequired": {
+                    "summary": "ReviewRequired (PLC-009)",
+                    "value": {
+                      "title": "ReviewRequired",
+                      "status": 409,
+                      "detail": "The product is active: ask for a details change; Product Data applies it after the release."
+                    }
+                  },
+                  "ConcurrencyConflict": {
+                    "summary": "ConcurrencyConflict",
+                    "value": {
+                      "title": "ConcurrencyConflict",
+                      "status": 409,
+                      "detail": "Other requests changed the facts that this decision reads, again on each retry. Nothing was recorded. Send the request again."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/product-data/request-product-change": {
+      "post": {
+        "tags": [
+          "ProductData"
+        ],
+        "summary": "The manager asks for a change to a product, with a reason and the risk level they see: a lifecycle change (go live, or retire), or a change of the specifications or details of an active product (CJ D3b). A specification or details change carries its new values as typed fields; Product Data writes from them the requestedChange that the reviewer reads, and after the release applies those values itself (PLC-012, drone-web D-039, D-042): the manager sends them once. Product Data checks the product rules and publishes the request to Catalog Governance. ADDR: JS1 \"Set initial lifecycle state\" and \"Mark product as discontinued\"; setProductLifecycleState(targetState, reason), which answers 202 Accepted with the approval case (CJ D7a); updateProductSpecifications() and updateProductAttributes() on an active product, which answer 202 Accepted in the same way (drone-web D-041); the approval case of submitApprovalCase(). Asking Product Data rather than Governance is proposed (see the header).",
+        "description": "Sent from the screen ProductChangeForm by the ProductLifecycleManager.\n\nRecords ProductChangeRequested. A manager asked for a change to a product. The change waits for Governance.\n\nRules:\n- PLC-003: A product goes live only with its identity and specifications recorded. define/boundaries.md, Product Lifecycle invariant 1 (\"required identity and baseline attributes before activation\"). Checking it when the change is asked for, so a reviewer never sees an incomplete draft, is our choice.\n- PLC-004: A product moves only from draft to active and from active to discontinued. define/boundaries.md says transitions \"follow an allowed state machine\" but does not list them. These two moves are the ones the JS1 steps and the sequence diagram use.\n- PLC-005: A discontinued product does not return to active. define/boundaries.md, Product Lifecycle invariant 3. CJ D9a (2026-10-29): there is no reactivation; to sell the product again, the manager drafts a new product.\n- PLC-006: A product has at most one change request in review. A request is open until it is refused, expires, or is applied.\n- PLC-012: A specification or details change carries its new values, and only those values are applied. CJ 2026-10-29, drone-web D-039. A specification change carries all five specification values and a details change the name and the short description, as they are to be after the change. The reviewer approves the requestedChange made from those values, and after the release Product Data applies exactly those values (ApplyReleasedSpecifications, ApplyReleasedDetails, drone-web D-042), so the applied values equal the approved ones.",
+        "operationId": "RequestProductChange",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestProductChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Recorded ProductChangeRequested. A manager asked for a change to a product. The change waits for Governance. The command mints no id, so the reply has no body.",
+            "headers": {
+              "Kairos-Position": {
+                "description": "The store position of the last event this request appended. A client waits until the live-view hub announces a view at this position or later, then reads the view.",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A request field is left out, null or of the wrong type, or an id is empty (productId; an empty id is never stored): the request is refused before the decision, and nothing is recorded. The errors name each broken field, never the value sent.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Rejected by the decision. The problem title names the error: ProductUnknown, SpecificationsMissing, TransitionNotAllowed, ReactivationNotAllowed, RequestAlreadyInReview, NewValuesMissing, ReviewNotNeeded or SpecificationsFrozen. Or ConcurrencyConflict: other requests changed the facts that this decision reads, again on each retry; nothing was recorded, and the request can be sent again.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "ProductUnknown": {
+                    "summary": "ProductUnknown",
+                    "value": {
+                      "title": "ProductUnknown",
+                      "status": 409,
+                      "detail": "No product was drafted under this id."
+                    }
+                  },
+                  "SpecificationsMissing": {
+                    "summary": "SpecificationsMissing (PLC-003)",
+                    "value": {
+                      "title": "SpecificationsMissing",
+                      "status": 409,
+                      "detail": "The product has no specifications yet."
+                    }
+                  },
+                  "TransitionNotAllowed": {
+                    "summary": "TransitionNotAllowed (PLC-004)",
+                    "value": {
+                      "title": "TransitionNotAllowed",
+                      "status": 409,
+                      "detail": "The product cannot move from its state to the state asked for."
+                    }
+                  },
+                  "ReactivationNotAllowed": {
+                    "summary": "ReactivationNotAllowed (PLC-005)",
+                    "value": {
+                      "title": "ReactivationNotAllowed",
+                      "status": 409,
+                      "detail": "The product is discontinued; draft a new product instead."
+                    }
+                  },
+                  "RequestAlreadyInReview": {
+                    "summary": "RequestAlreadyInReview (PLC-006)",
+                    "value": {
+                      "title": "RequestAlreadyInReview",
+                      "status": 409,
+                      "detail": "Another change request for this product is still open."
+                    }
+                  },
+                  "NewValuesMissing": {
+                    "summary": "NewValuesMissing (PLC-012)",
+                    "value": {
+                      "title": "NewValuesMissing",
+                      "status": 409,
+                      "detail": "A specification or details change does not give all its new values."
+                    }
+                  },
+                  "ReviewNotNeeded": {
+                    "summary": "ReviewNotNeeded (PLC-009)",
+                    "value": {
+                      "title": "ReviewNotNeeded",
+                      "status": 409,
+                      "detail": "The product is a draft, or discontinued and only its details change: the manager changes it without review."
+                    }
+                  },
+                  "SpecificationsFrozen": {
+                    "summary": "SpecificationsFrozen (PLC-010)",
+                    "value": {
+                      "title": "SpecificationsFrozen",
+                      "status": 409,
+                      "detail": "The product is discontinued."
+                    }
+                  },
+                  "ConcurrencyConflict": {
+                    "summary": "ConcurrencyConflict",
+                    "value": {
+                      "title": "ConcurrencyConflict",
+                      "status": 409,
+                      "detail": "Other requests changed the facts that this decision reads, again on each retry. Nothing was recorded. Send the request again."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/product-data/record-specifications": {
+      "post": {
+        "tags": [
+          "ProductData"
+        ],
+        "summary": "The manager records the specifications the compatibility rules read: voltage range, current, mounting and weight (the Core spec model of drone-web D-037). Only on a draft: there the values apply at once. On an active product the manager asks for a specification change (RequestProductChange), and after the release Product Data applies the values of the request (ApplyReleasedSpecifications, drone-web D-042); this form refuses it, even after a release. On a discontinued product they are frozen (CJ D4a). ADDR: JS1 \"Add technical specifications\"; updateProductSpecifications() on a draft (200 OK).",
+        "description": "Sent from the screen SpecificationsForm by the ProductLifecycleManager.\n\nRecords ProductSpecificationsRecorded. A manager recorded the technical specifications of a draft, which the compatibility rules read. A change on an active product is ReleasedSpecificationsApplied.\n\nRules:\n- PLC-002: The lowest supply voltage is not above the highest. Assumed from the Range type (min, max) of the product-specifications contract.\n- PLC-009: A change of specifications or details on an active product takes effect only after Governance released it. CJ D3b (2026-10-29): every change on an active product goes through Governance review. One release allows one change of its type, and Product Data applies it with the values of the request (drone-web D-042); the manager's forms do not change an active product. A draft is not sold and changes without review; it is reviewed as a whole when it goes live.\n- PLC-010: A discontinued product keeps its specifications; its details may still change. CJ D4a (2026-10-29).",
+        "operationId": "RecordSpecifications",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordSpecifications"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Recorded ProductSpecificationsRecorded. A manager recorded the technical specifications of a draft, which the compatibility rules read. A change on an active product is ReleasedSpecificationsApplied. The command mints no id, so the reply has no body.",
+            "headers": {
+              "Kairos-Position": {
+                "description": "The store position of the last event this request appended. A client waits until the live-view hub announces a view at this position or later, then reads the view.",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A request field is left out, null or of the wrong type, or an id is empty (productId; an empty id is never stored): the request is refused before the decision, and nothing is recorded. The errors name each broken field, never the value sent.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Rejected by the decision. The problem title names the error: ProductUnknown, VoltageRangeReversed, ReviewRequired or SpecificationsFrozen. Or ConcurrencyConflict: other requests changed the facts that this decision reads, again on each retry; nothing was recorded, and the request can be sent again.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "ProductUnknown": {
+                    "summary": "ProductUnknown",
+                    "value": {
+                      "title": "ProductUnknown",
+                      "status": 409,
+                      "detail": "No product was drafted under this id."
+                    }
+                  },
+                  "VoltageRangeReversed": {
+                    "summary": "VoltageRangeReversed (PLC-002)",
+                    "value": {
+                      "title": "VoltageRangeReversed",
+                      "status": 409,
+                      "detail": "The lowest voltage is above the highest."
+                    }
+                  },
+                  "ReviewRequired": {
+                    "summary": "ReviewRequired (PLC-009)",
+                    "value": {
+                      "title": "ReviewRequired",
+                      "status": 409,
+                      "detail": "The product is active: ask for a specification change; Product Data applies it after the release."
+                    }
+                  },
+                  "SpecificationsFrozen": {
+                    "summary": "SpecificationsFrozen (PLC-010)",
+                    "value": {
+                      "title": "SpecificationsFrozen",
+                      "status": 409,
+                      "detail": "The product is discontinued."
+                    }
+                  },
+                  "ConcurrencyConflict": {
+                    "summary": "ConcurrencyConflict",
+                    "value": {
+                      "title": "ConcurrencyConflict",
+                      "status": 409,
+                      "detail": "Other requests changed the facts that this decision reads, again on each retry. Nothing was recorded. Send the request again."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/product-data/publish-product": {
+      "post": {
+        "tags": [
+          "ProductData"
+        ],
+        "summary": "After the release, the manager makes the product active (CJ D6a); the product-records stream then carries it to the shop. ADDR: sequence diagram JS1, the effect of setProductLifecycleState(targetState=active) after releasePublicationGate().",
+        "description": "Sent from the screen PublishProductForm by the ProductLifecycleManager.\n\nRecords ProductPublished. The product became active. The shop and partner feeds may show and sell it.\n\nRules:\n- PLC-007: A lifecycle change takes effect only after Governance released it. define/boundaries.md, Catalog Governance invariant 1 and pitfall \"approval bypass\"; drone-web D-037 and galaxitech-website D-038 (\"approval happens before the owner publishes\"). One release allows one change.",
+        "operationId": "PublishProduct",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishProduct"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Recorded ProductPublished. The product became active. The shop and partner feeds may show and sell it. The command mints no id, so the reply has no body.",
+            "headers": {
+              "Kairos-Position": {
+                "description": "The store position of the last event this request appended. A client waits until the live-view hub announces a view at this position or later, then reads the view.",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A request field is left out, null or of the wrong type, or an id is empty (productId; an empty id is never stored): the request is refused before the decision, and nothing is recorded. The errors name each broken field, never the value sent.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Rejected by the decision. The problem title names the error: ProductUnknown or NotClearedForRelease. Or ConcurrencyConflict: other requests changed the facts that this decision reads, again on each retry; nothing was recorded, and the request can be sent again.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "ProductUnknown": {
+                    "summary": "ProductUnknown",
+                    "value": {
+                      "title": "ProductUnknown",
+                      "status": 409,
+                      "detail": "No product was drafted under this id."
+                    }
+                  },
+                  "NotClearedForRelease": {
+                    "summary": "NotClearedForRelease (PLC-007)",
+                    "value": {
+                      "title": "NotClearedForRelease",
+                      "status": 409,
+                      "detail": "No released approval waits for this product to go active."
+                    }
+                  },
+                  "ConcurrencyConflict": {
+                    "summary": "ConcurrencyConflict",
+                    "value": {
+                      "title": "ConcurrencyConflict",
+                      "status": 409,
+                      "detail": "Other requests changed the facts that this decision reads, again on each retry. Nothing was recorded. Send the request again."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/product-data/link-replacement-product": {
+      "post": {
+        "tags": [
+          "ProductData"
+        ],
+        "summary": "The manager names the product that replaces a discontinued one, so the shop can point buyers to it. ADDR: JS1 \"Link replacement product\"; linkReplacementProduct().",
+        "description": "Sent from the screen ReplacementForm by the ProductLifecycleManager.\n\nRecords ReplacementProductLinked. A manager named the product that replaces a discontinued one.\n\nRules:\n- PLC-008: Only a discontinued product gets a replacement. define/api-profiles.md, linkReplacementProduct() \"for discontinued item\".\n- PLC-011: The replacement product exists and is active. CJ D8a (2026-10-29). Not checked yet: the decision would have to load the replacement product under the field name replacementProductId, which Kairos check K27 does not allow. The test LinksTheV3AsTheVeloxSuccessor names the rule but cannot show the replacement's state.",
+        "operationId": "LinkReplacementProduct",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkReplacementProduct"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Recorded ReplacementProductLinked. A manager named the product that replaces a discontinued one. The command mints no id, so the reply has no body.",
+            "headers": {
+              "Kairos-Position": {
+                "description": "The store position of the last event this request appended. A client waits until the live-view hub announces a view at this position or later, then reads the view.",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A request field is left out, null or of the wrong type, or an id is empty (productId, replacementProductId; an empty id is never stored): the request is refused before the decision, and nothing is recorded. The errors name each broken field, never the value sent.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Rejected by the decision. The problem title names the error: ProductUnknown or ProductNotDiscontinued. Or ConcurrencyConflict: other requests changed the facts that this decision reads, again on each retry; nothing was recorded, and the request can be sent again.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "ProductUnknown": {
+                    "summary": "ProductUnknown",
+                    "value": {
+                      "title": "ProductUnknown",
+                      "status": 409,
+                      "detail": "No product was drafted under this id."
+                    }
+                  },
+                  "ProductNotDiscontinued": {
+                    "summary": "ProductNotDiscontinued (PLC-008)",
+                    "value": {
+                      "title": "ProductNotDiscontinued",
+                      "status": 409,
+                      "detail": "The product is still draft or active."
+                    }
+                  },
+                  "ConcurrencyConflict": {
+                    "summary": "ConcurrencyConflict",
+                    "value": {
+                      "title": "ConcurrencyConflict",
+                      "status": 409,
+                      "detail": "Other requests changed the facts that this decision reads, again on each retry. Nothing was recorded. Send the request again."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/product-data/products-under-management": {
+      "get": {
+        "tags": [
+          "ProductData"
+        ],
+        "summary": "The manager's product list: SKU, name, brand, lifecycle state, whether the specifications are recorded, where the latest change request stands, and the replacement of a discontinued product. Drafts are here; they are not on product-records (FeedProductRecords). ADDR: JS1 \"Search products for management\"; searchProductsForManagement().",
+        "description": "A list view: one row per productId. Optional filters: productId, replacementProductId.\n\nUpdated by ProductDrafted, ProductSpecificationsRecorded, ProductChangeRequested, ProductChangeCleared, ProductChangeRefused, ProductChangeExpired, ProductPublished, ProductDetailsRevised, ReleasedSpecificationsApplied, ReleasedDetailsApplied, ProductDiscontinued and ReplacementProductLinked.",
+        "operationId": "ProductsUnderManagement",
+        "parameters": [
+          {
+            "name": "productId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "replacementProductId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ProductsUnderManagement rows, in no set order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProductsUnderManagementRow"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A filter is not a uuid (productId, replacementProductId). The problem names the query parameter.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/product-data/product-records": {
+      "get": {
+        "tags": [
+          "ProductData"
+        ],
+        "summary": "The record of each published product, as the product-records stream carries it (ProductRecordChanged). A row appears when the product goes live, so drafts never reach the stream (CJ D5a; galaxitech-website D-038: consumers never see unapproved facts). No person reads this view; the ordering model does, through the stream.",
+        "description": "A list view: one row per productId. Optional filters: productId, replacementProductId.\n\nUpdated by ProductPublished, ProductDetailsRevised, ReleasedDetailsApplied, ProductDiscontinued and ReplacementProductLinked.",
+        "operationId": "ProductRecords",
+        "parameters": [
+          {
+            "name": "productId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "replacementProductId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ProductRecords rows, in no set order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProductRecordsRow"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A filter is not a uuid (productId, replacementProductId). The problem names the query parameter.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/product-data/draft-product": {
+      "post": {
+        "tags": [
+          "ProductData"
+        ],
+        "summary": "The manager creates a product master record. ADDR: JS1 \"Submit new product\"; createProduct() (POST /product-lifecycle/v1/products, 409 for a duplicate SKU).",
+        "description": "Sent from the screen NewProductForm by the ProductLifecycleManager.\n\nRecords ProductDrafted. A manager created a product master record. It starts as a draft and is not sold.\n\nRules:\n- PLC-001: A SKU belongs to one product only. From the Product Lifecycle API design, createProduct() answers 409 for a duplicate SKU.",
+        "operationId": "DraftProduct",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftProduct"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Recorded ProductDrafted. A manager created a product master record. It starts as a draft and is not sold. The body holds the id the server minted (productId) and no other field of the event.",
+            "headers": {
+              "Kairos-Position": {
+                "description": "The store position of the last event this request appended. A client waits until the live-view hub announces a view at this position or later, then reads the view.",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftProductReply"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A request field is left out, null or of the wrong type: the request is refused before the decision, and nothing is recorded. The errors name each broken field, never the value sent.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Rejected by the decision. The problem title names the error: SkuAlreadyUsed. Or ConcurrencyConflict: other requests changed the facts that this decision reads, again on each retry; nothing was recorded, and the request can be sent again.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "SkuAlreadyUsed": {
+                    "summary": "SkuAlreadyUsed (PLC-001)",
+                    "value": {
+                      "title": "SkuAlreadyUsed",
+                      "status": 409,
+                      "detail": "Another product already has this SKU."
+                    }
+                  },
+                  "ConcurrencyConflict": {
+                    "summary": "ConcurrencyConflict",
+                    "value": {
+                      "title": "ConcurrencyConflict",
+                      "status": 409,
+                      "detail": "Other requests changed the facts that this decision reads, again on each retry. Nothing was recorded. Send the request again."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/product-data/discontinue-product": {
+      "post": {
+        "tags": [
+          "ProductData"
+        ],
+        "summary": "After Governance released the discontinuation, the manager discontinues the product. It stays in the catalog as discontinued. ADDR: JS1 \"Mark product as discontinued\"; discontinueProduct(), the effect after the release (CJ D7a); the request was setProductLifecycleState(targetState=discontinued).",
+        "description": "Sent from the screen DiscontinueProductForm by the ProductLifecycleManager.\n\nRecords ProductDiscontinued. The product is no longer sold. It stays in the catalog as discontinued, not deleted.",
+        "operationId": "DiscontinueProduct",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscontinueProduct"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Recorded ProductDiscontinued. The product is no longer sold. It stays in the catalog as discontinued, not deleted. The command mints no id, so the reply has no body.",
+            "headers": {
+              "Kairos-Position": {
+                "description": "The store position of the last event this request appended. A client waits until the live-view hub announces a view at this position or later, then reads the view.",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A request field is left out, null or of the wrong type, or an id is empty (productId; an empty id is never stored): the request is refused before the decision, and nothing is recorded. The errors name each broken field, never the value sent.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Rejected by the decision. The problem title names the error: ProductUnknown or NotClearedForRelease. Or ConcurrencyConflict: other requests changed the facts that this decision reads, again on each retry; nothing was recorded, and the request can be sent again.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "ProductUnknown": {
+                    "summary": "ProductUnknown",
+                    "value": {
+                      "title": "ProductUnknown",
+                      "status": 409,
+                      "detail": "No product was drafted under this id."
+                    }
+                  },
+                  "NotClearedForRelease": {
+                    "summary": "NotClearedForRelease (PLC-007)",
+                    "value": {
+                      "title": "NotClearedForRelease",
+                      "status": 409,
+                      "detail": "No released approval waits for this product to be discontinued."
+                    }
+                  },
+                  "ConcurrencyConflict": {
+                    "summary": "ConcurrencyConflict",
+                    "value": {
+                      "title": "ConcurrencyConflict",
+                      "status": 409,
+                      "detail": "Other requests changed the facts that this decision reads, again on each retry. Nothing was recorded. Send the request again."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/catalog-governance/approval-case-details/{approvalCaseId}": {
+      "get": {
+        "tags": [
+          "CatalogGovernance"
+        ],
+        "summary": "The reviewer picks a case from the ApprovalCaseList and sees all of it on one page: the product and the change asked for, the risk and its route, the requester, the agent's findings, the reviewer, the decision and the publication gate. The gate is not an entity of its own here: each approval case has one gate, and the gate events carry only the approvalCaseId, so the gate shows as the `gate` field of its case. The page is the case's task menu. Its tasks are AssignReviewerForm (AssignReviewer), ApproveForm (ApproveChange), RejectForm (RejectChange) and ReleaseForm (ReleaseChange). Each task starts with the page's approvalCaseId. No field on the page is edited directly (drone-web D-038). ADDR: Catalog Governance API (\"expose case status\"), ApprovalCase and PublicationGate resources; design/api-design.md has no operation that reads one case (proposed).",
+        "description": "A single view: one row per approvalCaseId.\n\nUpdated by ApprovalCaseSubmitted, AgentReviewRequested, ChangeApprovedByAgent, ChangeRecommendedByAgent, ChangeEscalatedByAgent, ReviewerAssigned, ApprovalCaseApproved, ApprovalCaseRejected, ApprovalCaseExpired, PublicationGateReleased and ReviewersToldOfAgentApproval.",
+        "operationId": "ApprovalCaseDetails",
+        "parameters": [
+          {
+            "name": "approvalCaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ApprovalCaseDetails row with this approvalCaseId.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalCaseDetailsRow"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No ApprovalCaseDetails row has this approvalCaseId."
+          }
+        }
+      }
+    },
+    "/catalog-governance/approval-cases": {
+      "get": {
+        "tags": [
+          "CatalogGovernance"
+        ],
+        "summary": "The reviewer's list of approval cases: the product (by SKU), the change asked for, the risk and who decides it, the rationale, the requester, the reviewer, the agent's check and the status. ADDR: Catalog Governance API (\"expose case status\"); ApprovalCase resource.",
+        "description": "A list view: one row per approvalCaseId. Optional filters: approvalCaseId.\n\nUpdated by ApprovalCaseSubmitted, AgentReviewRequested, ChangeApprovedByAgent, ChangeRecommendedByAgent, ChangeEscalatedByAgent, ReviewerAssigned, ApprovalCaseApproved, ApprovalCaseRejected, ApprovalCaseExpired and PublicationGateReleased.",
+        "operationId": "ApprovalCases",
+        "parameters": [
+          {
+            "name": "approvalCaseId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ApprovalCases rows, in no set order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ApprovalCasesRow"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A filter is not a uuid (approvalCaseId). The problem names the query parameter.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/catalog-governance/release-change": {
+      "post": {
+        "tags": [
+          "CatalogGovernance"
+        ],
+        "summary": "The reviewer releases the publication gate for a change a person approved. A change the agent approved needs no release: the agent's approval released its gate (GOV-013). ADDR: releasePublicationGate(); PublicationGate resource (locked, released).",
+        "description": "Sent from the screen ReleaseForm by the GovernanceReviewer.\n\nRecords PublicationGateReleased. A reviewer released the publication gate for an approved change.\n\nRules:\n- GOV-002: A change is released only after it is approved. define/boundaries.md, Catalog Governance invariant 1 (\"high-risk changes must be approved before publication\").\n- GOV-003: A publication gate is released once. Assumed from the gate states locked and released in define/resources.md.",
+        "operationId": "ReleaseChange",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Recorded PublicationGateReleased. A reviewer released the publication gate for an approved change. The command mints no id, so the reply has no body.",
+            "headers": {
+              "Kairos-Position": {
+                "description": "The store position of the last event this request appended. A client waits until the live-view hub announces a view at this position or later, then reads the view.",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A request field is left out, null or of the wrong type, or an id is empty (approvalCaseId; an empty id is never stored): the request is refused before the decision, and nothing is recorded. The errors name each broken field, never the value sent.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Rejected by the decision. The problem title names the error: ApprovalCaseUnknown, CaseNotApproved or GateAlreadyReleased. Or ConcurrencyConflict: other requests changed the facts that this decision reads, again on each retry; nothing was recorded, and the request can be sent again.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "ApprovalCaseUnknown": {
+                    "summary": "ApprovalCaseUnknown",
+                    "value": {
+                      "title": "ApprovalCaseUnknown",
+                      "status": 409,
+                      "detail": "No approval case was opened under this id."
+                    }
+                  },
+                  "CaseNotApproved": {
+                    "summary": "CaseNotApproved (GOV-002)",
+                    "value": {
+                      "title": "CaseNotApproved",
+                      "status": 409,
+                      "detail": "The case is pending, rejected or expired."
+                    }
+                  },
+                  "GateAlreadyReleased": {
+                    "summary": "GateAlreadyReleased (GOV-003)",
+                    "value": {
+                      "title": "GateAlreadyReleased",
+                      "status": 409,
+                      "detail": "The gate for this case is already released, by a reviewer or by the agent's approval."
+                    }
+                  },
+                  "ConcurrencyConflict": {
+                    "summary": "ConcurrencyConflict",
+                    "value": {
+                      "title": "ConcurrencyConflict",
+                      "status": 409,
+                      "detail": "Other requests changed the facts that this decision reads, again on each retry. Nothing was recorded. Send the request again."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/catalog-governance/assign-reviewer": {
+      "post": {
+        "tags": [
+          "CatalogGovernance"
+        ],
+        "summary": "A reviewer takes an approval case. The manager who asked for the change cannot take it (four eyes). ADDR: assignApprovalReviewer().",
+        "description": "Sent from the screen AssignReviewerForm by the GovernanceReviewer.\n\nRecords ReviewerAssigned. A reviewer took responsibility for an approval case.",
+        "operationId": "AssignReviewer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssignReviewer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Recorded ReviewerAssigned. A reviewer took responsibility for an approval case. The command mints no id, so the reply has no body.",
+            "headers": {
+              "Kairos-Position": {
+                "description": "The store position of the last event this request appended. A client waits until the live-view hub announces a view at this position or later, then reads the view.",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A request field is left out, null or of the wrong type, or an id is empty (approvalCaseId; an empty id is never stored): the request is refused before the decision, and nothing is recorded. The errors name each broken field, never the value sent.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Rejected by the decision. The problem title names the error: ApprovalCaseUnknown or RequesterCannotReview. Or ConcurrencyConflict: other requests changed the facts that this decision reads, again on each retry; nothing was recorded, and the request can be sent again.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "examples": {
+                  "ApprovalCaseUnknown": {
+                    "summary": "ApprovalCaseUnknown",
+                    "value": {
+                      "title": "ApprovalCaseUnknown",
+                      "status": 409,
+                      "detail": "No approval case was opened under this id."
+                    }
+                  },
+                  "RequesterCannotReview": {
+                    "summary": "RequesterCannotReview (GOV-007)",
+                    "value": {
+                      "title": "RequesterCannotReview",
+                      "status": 409,
+                      "detail": "The reviewer is the manager who asked for the change."
+                    }
+                  },
+                  "ConcurrencyConflict": {
+                    "summary": "ConcurrencyConflict",
+                    "value": {
+                      "title": "ConcurrencyConflict",
+                      "status": 409,
+                      "detail": "Other requests changed the facts that this decision reads, again on each retry. Nothing was recorded. Send the request again."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApprovalCaseDetailsRow": {
+        "type": "object",
+        "properties": {
+          "approvalCaseId": {
+            "examples": [
+              "03724352-c0cd-4fa7-ac65-bddf8df0474d"
+            ],
+            "type": "string",
+            "format": "uuid"
+          },
+          "changeType": {
+            "type": "string"
+          },
+          "sourceReferenceId": {
+            "type": "string",
+            "description": "The product the change is about.",
+            "format": "uuid"
+          },
+          "sourceLabel": {
+            "type": "string",
+            "description": "What a reviewer reads to know the product (its SKU)."
+          },
+          "requestedChange": {
+            "type": "string"
+          },
+          "requestedRiskLevel": {
+            "type": "string",
+            "description": "The level the manager asked for."
+          },
+          "riskLevel": {
+            "type": "string",
+            "description": "The policy level for the change type (GOV-005), or the requested level when that is higher (GOV-004): low, medium, high or critical."
+          },
+          "reviewRoute": {
+            "type": "string",
+            "description": "Who decides, from the risk level (GOV-008): agent (low), agent-then-person (medium) or person (high, critical)."
+          },
+          "rationale": {
+            "type": "string"
+          },
+          "requestedBy": {
+            "type": "string"
+          },
+          "submittedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "agentCheck": {
+            "examples": [
+              "none"
+            ],
+            "type": "string",
+            "description": "none, sent, approved, recommended or escalated: how far the review agent has come."
+          },
+          "agentFindings": {
+            "examples": [
+              "New description matches the datasheet; no claim about compatibility changed"
+            ],
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "The findings of the agent's approval, recommendation or escalation; null until the agent answers."
+          },
+          "reviewer": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "assignedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "status": {
+            "examples": [
+              "pending"
+            ],
+            "type": "string",
+            "description": "pending, approved, rejected, released or expired. An agent approval makes the case released at once (GOV-013)."
+          },
+          "decisionRationale": {
+            "examples": [
+              "Specifications match the supplier datasheet"
+            ],
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "The rationale of a person's approval or rejection; null while no person decided."
+          },
+          "decidedBy": {
+            "examples": [
+              "Lena Holm"
+            ],
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "The reviewer who approved or rejected the case, or review agent for an agent approval; null while the case is undecided."
+          },
+          "decidedAt": {
+            "examples": [
+              "2026-11-02T14:30:00Z"
+            ],
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "When the case was approved or rejected; null while the case is undecided.",
+            "format": "date-time"
+          },
+          "expiredAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "gate": {
+            "examples": [
+              "locked"
+            ],
+            "type": "string",
+            "description": "The publication gate of the case: locked until PublicationGateReleased or an agent approval (GOV-013), then released."
+          },
+          "releasedBy": {
+            "examples": [
+              "Lena Holm"
+            ],
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "The reviewer who released the gate, or review agent when the agent's approval released it; null while the gate is locked."
+          },
+          "releasedAt": {
+            "examples": [
+              "2026-11-02T15:00:00Z"
+            ],
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "When the gate was released: releasedAt of PublicationGateReleased, or assessedAt of the agent's approval.",
+            "format": "date-time"
+          },
+          "reviewersToldAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "When the reviewers were told of the agent's approval; null for any other case.",
+            "format": "date-time"
+          }
+        }
+      },
+      "ApprovalCasesRow": {
+        "type": "object",
+        "properties": {
+          "approvalCaseId": {
+            "examples": [
+              "03724352-c0cd-4fa7-ac65-bddf8df0474d"
+            ],
+            "type": "string",
+            "format": "uuid"
+          },
+          "changeType": {
+            "type": "string"
+          },
+          "sourceLabel": {
+            "type": "string",
+            "description": "What a reviewer reads to know the product (its SKU)."
+          },
+          "requestedChange": {
+            "type": "string"
+          },
+          "riskLevel": {
+            "type": "string",
+            "description": "The policy level for the change type (GOV-005), or the requested level when that is higher (GOV-004): low, medium, high or critical."
+          },
+          "reviewRoute": {
+            "type": "string",
+            "description": "Who decides, from the risk level (GOV-008): agent (low), agent-then-person (medium) or person (high, critical)."
+          },
+          "rationale": {
+            "type": "string"
+          },
+          "requestedBy": {
+            "type": "string"
+          },
+          "reviewer": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "agentCheck": {
+            "examples": [
+              "none"
+            ],
+            "type": "string",
+            "description": "none, sent, approved, recommended or escalated: how far the review agent has come."
+          },
+          "status": {
+            "examples": [
+              "pending"
+            ],
+            "type": "string",
+            "description": "pending, approved, rejected, released or expired."
+          }
+        }
+      },
+      "AssignReviewer": {
+        "required": [
+          "approvalCaseId",
+          "reviewer"
+        ],
+        "type": "object",
+        "properties": {
+          "approvalCaseId": {
+            "examples": [
+              "03724352-c0cd-4fa7-ac65-bddf8df0474d"
+            ],
+            "type": "string",
+            "description": "Set by the ApprovalCaseDetailPage the task starts from; else picked from the approval cases.",
+            "format": "uuid"
+          },
+          "reviewer": {
+            "examples": [
+              "Lena Holm"
+            ],
+            "type": "string",
+            "description": "Picked from the governance reviewers; the reviewer directory is outside this model."
+          }
+        }
+      },
+      "DiscontinueProduct": {
+        "required": [
+          "productId"
+        ],
+        "type": "object",
+        "properties": {
+          "productId": {
+            "examples": [
+              "6a1f3c2e-4b5d-4e8f-9a0b-1c2d3e4f5a61"
+            ],
+            "type": "string",
+            "description": "Set by the ProductDetailPage the task starts from; else picked from the products under management.",
+            "format": "uuid"
+          }
+        }
+      },
+      "DraftProduct": {
+        "required": [
+          "sku",
+          "name",
+          "brand"
+        ],
+        "type": "object",
+        "properties": {
+          "sku": {
+            "examples": [
+              "TMOTOR-VELOX-V2306-1750KV"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "examples": [
+              "T-Motor Velox V2306 1750KV"
+            ],
+            "type": "string"
+          },
+          "brand": {
+            "examples": [
+              "T-Motor"
+            ],
+            "type": "string"
+          }
+        }
+      },
+      "DraftProductReply": {
+        "required": [
+          "productId"
+        ],
+        "type": "object",
+        "properties": {
+          "productId": {
+            "examples": [
+              "6a1f3c2e-4b5d-4e8f-9a0b-1c2d3e4f5a61"
+            ],
+            "type": "string",
+            "description": "The productId the server minted.",
+            "format": "uuid"
+          }
+        },
+        "description": "The id the server minted for DraftProduct."
+      },
+      "HttpValidationProblemDetails": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "title": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "status": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "detail": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "instance": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "errors": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "LinkReplacementProduct": {
+        "required": [
+          "productId",
+          "replacementProductId",
+          "reasonCode"
+        ],
+        "type": "object",
+        "properties": {
+          "productId": {
+            "examples": [
+              "6a1f3c2e-4b5d-4e8f-9a0b-1c2d3e4f5a61"
+            ],
+            "type": "string",
+            "description": "The discontinued product, set by the ProductDetailPage the task starts from; else picked from the products under management.",
+            "format": "uuid"
+          },
+          "replacementProductId": {
+            "examples": [
+              "9b2e4d6f-1a3c-4e5b-8d7f-2a4c6e8b0d13"
+            ],
+            "type": "string",
+            "description": "The successor, picked from the products under management.",
+            "format": "uuid"
+          },
+          "reasonCode": {
+            "examples": [
+              "successor-model"
+            ],
+            "type": "string"
+          }
+        }
+      },
+      "ProblemDetails": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "title": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "status": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "detail": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "instance": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "ProductDetailsRow": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "examples": [
+              "6a1f3c2e-4b5d-4e8f-9a0b-1c2d3e4f5a61"
+            ],
+            "type": "string",
+            "format": "uuid"
+          },
+          "sku": {
+            "type": "string"
+          },
+          "brand": {
+            "type": "string"
+          },
+          "draftedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "name": {
+            "examples": [
+              "T-Motor Velox V2306 1750KV"
+            ],
+            "type": "string",
+            "description": "The name from the draft, or from the latest revision or applied change of the details."
+          },
+          "shortDescription": {
+            "examples": [
+              "2306 motor for 6S 5-inch freestyle builds"
+            ],
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "From the latest ProductDetailsRevised or ReleasedDetailsApplied; null until one of them."
+          },
+          "minVoltage": {
+            "examples": [
+              11.1
+            ],
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "null",
+              "number",
+              "string"
+            ],
+            "description": "From the latest ProductSpecificationsRecorded or ReleasedSpecificationsApplied; null until one of them.",
+            "format": "double"
+          },
+          "maxVoltage": {
+            "examples": [
+              25.2
+            ],
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "null",
+              "number",
+              "string"
+            ],
+            "description": "From the latest ProductSpecificationsRecorded or ReleasedSpecificationsApplied; null until one of them.",
+            "format": "double"
+          },
+          "maxCurrent": {
+            "examples": [
+              41.5
+            ],
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "null",
+              "number",
+              "string"
+            ],
+            "description": "From the latest ProductSpecificationsRecorded or ReleasedSpecificationsApplied; null until one of them.",
+            "format": "double"
+          },
+          "mounting": {
+            "examples": [
+              "16x16-m3"
+            ],
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "From the latest ProductSpecificationsRecorded or ReleasedSpecificationsApplied; null until one of them."
+          },
+          "weight": {
+            "examples": [
+              33.6
+            ],
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "null",
+              "number",
+              "string"
+            ],
+            "description": "From the latest ProductSpecificationsRecorded or ReleasedSpecificationsApplied; null until one of them.",
+            "format": "double"
+          },
+          "lifecycleState": {
+            "examples": [
+              "draft"
+            ],
+            "type": "string",
+            "description": "draft; active after ProductPublished; discontinued after ProductDiscontinued."
+          },
+          "review": {
+            "examples": [
+              "in review: active"
+            ],
+            "type": "string",
+            "description": "Where the latest change request stands: none, in review, cleared, refused or expired, with the state asked for (a lifecycle change) or the change type."
+          },
+          "latestRefusal": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "Why Governance refused the latest refused request."
+          },
+          "publishedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "discontinuedReason": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "discontinuedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "replacementProductId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "replacementReasonCode": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "ProductRecordsRow": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "examples": [
+              "6a1f3c2e-4b5d-4e8f-9a0b-1c2d3e4f5a61"
+            ],
+            "type": "string",
+            "format": "uuid"
+          },
+          "sku": {
+            "type": "string"
+          },
+          "brand": {
+            "type": "string"
+          },
+          "name": {
+            "examples": [
+              "T-Motor Velox V2306 1750KV"
+            ],
+            "type": "string",
+            "description": "The name at publication, or from the latest revision or applied change of the details."
+          },
+          "lifecycleState": {
+            "examples": [
+              "active"
+            ],
+            "type": "string",
+            "description": "active; discontinued after ProductDiscontinued. Never draft."
+          },
+          "replacementProductId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "ProductsUnderManagementRow": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "examples": [
+              "6a1f3c2e-4b5d-4e8f-9a0b-1c2d3e4f5a61"
+            ],
+            "type": "string",
+            "format": "uuid"
+          },
+          "sku": {
+            "type": "string"
+          },
+          "brand": {
+            "type": "string"
+          },
+          "name": {
+            "examples": [
+              "T-Motor Velox V2306 1750KV"
+            ],
+            "type": "string",
+            "description": "The name from the draft, or from the latest revision or applied change of the details."
+          },
+          "lifecycleState": {
+            "examples": [
+              "draft"
+            ],
+            "type": "string",
+            "description": "draft; active after ProductPublished; discontinued after ProductDiscontinued."
+          },
+          "specified": {
+            "examples": [
+              true
+            ],
+            "type": "boolean",
+            "description": "The specifications are recorded (a draft) or applied (an active product)."
+          },
+          "review": {
+            "examples": [
+              "in review: active"
+            ],
+            "type": "string",
+            "description": "Where the latest change request stands: none, in review, cleared, refused or expired, with the state asked for (a lifecycle change) or the change type. A cleared change goes back to none when it takes effect: Product Data applies a specification or details change, and the manager publishes or discontinues the product."
+          },
+          "replacementProductId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "PublishProduct": {
+        "required": [
+          "productId"
+        ],
+        "type": "object",
+        "properties": {
+          "productId": {
+            "examples": [
+              "6a1f3c2e-4b5d-4e8f-9a0b-1c2d3e4f5a61"
+            ],
+            "type": "string",
+            "description": "Set by the ProductDetailPage the task starts from; else picked from the products under management.",
+            "format": "uuid"
+          }
+        }
+      },
+      "RecordSpecifications": {
+        "required": [
+          "productId",
+          "minVoltage",
+          "maxVoltage",
+          "maxCurrent",
+          "mounting",
+          "weight"
+        ],
+        "type": "object",
+        "properties": {
+          "productId": {
+            "examples": [
+              "6a1f3c2e-4b5d-4e8f-9a0b-1c2d3e4f5a61"
+            ],
+            "type": "string",
+            "description": "Set by the ProductDetailPage the task starts from; else picked from the products under management.",
+            "format": "uuid"
+          },
+          "minVoltage": {
+            "examples": [
+              11.1
+            ],
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "format": "double"
+          },
+          "maxVoltage": {
+            "examples": [
+              25.2
+            ],
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "format": "double"
+          },
+          "maxCurrent": {
+            "examples": [
+              41.5
+            ],
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "format": "double"
+          },
+          "mounting": {
+            "examples": [
+              "16x16-m3"
+            ],
+            "type": "string"
+          },
+          "weight": {
+            "examples": [
+              33.6
+            ],
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "format": "double"
+          }
+        }
+      },
+      "ReleaseChange": {
+        "required": [
+          "approvalCaseId",
+          "releasedBy"
+        ],
+        "type": "object",
+        "properties": {
+          "approvalCaseId": {
+            "examples": [
+              "03724352-c0cd-4fa7-ac65-bddf8df0474d"
+            ],
+            "type": "string",
+            "description": "Set by the ApprovalCaseDetailPage the task starts from; else picked from the approval cases.",
+            "format": "uuid"
+          },
+          "releasedBy": {
+            "examples": [
+              "Lena Holm"
+            ],
+            "type": "string",
+            "description": "The signed-in reviewer; the reviewer does not type it."
+          }
+        }
+      },
+      "RequestProductChange": {
+        "required": [
+          "productId",
+          "changeType",
+          "targetState",
+          "newMinVoltage",
+          "newMaxVoltage",
+          "newMaxCurrent",
+          "newMounting",
+          "newWeight",
+          "newName",
+          "newShortDescription",
+          "reason",
+          "riskLevel",
+          "requestedBy"
+        ],
+        "type": "object",
+        "properties": {
+          "productId": {
+            "examples": [
+              "6a1f3c2e-4b5d-4e8f-9a0b-1c2d3e4f5a61"
+            ],
+            "type": "string",
+            "description": "Set by the ProductDetailPage the task starts from; else picked from the products under management.",
+            "format": "uuid"
+          },
+          "changeType": {
+            "examples": [
+              "lifecycle-change"
+            ],
+            "type": "string",
+            "description": "lifecycle-change, specification-change or details-change."
+          },
+          "targetState": {
+            "examples": [
+              "active"
+            ],
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "For a lifecycle change: active or discontinued."
+          },
+          "newMinVoltage": {
+            "examples": [
+              11.1
+            ],
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "null",
+              "number",
+              "string"
+            ],
+            "description": "For a specification change: the form starts with the recorded values, and the manager edits the ones that change.",
+            "format": "double"
+          },
+          "newMaxVoltage": {
+            "examples": [
+              25.2
+            ],
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "null",
+              "number",
+              "string"
+            ],
+            "format": "double"
+          },
+          "newMaxCurrent": {
+            "examples": [
+              38.0
+            ],
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "null",
+              "number",
+              "string"
+            ],
+            "format": "double"
+          },
+          "newMounting": {
+            "examples": [
+              "16x16-m3"
+            ],
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "newWeight": {
+            "examples": [
+              33.6
+            ],
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "type": [
+              "null",
+              "number",
+              "string"
+            ],
+            "format": "double"
+          },
+          "newName": {
+            "examples": [
+              "T-Motor Velox V2306 V2 1750KV"
+            ],
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "For a details change: the form starts with the current details."
+          },
+          "newShortDescription": {
+            "examples": [
+              "2306 motor for 6S 5-inch freestyle builds"
+            ],
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "reason": {
+            "examples": [
+              "Launch with the 5-inch freestyle range"
+            ],
+            "type": "string"
+          },
+          "riskLevel": {
+            "examples": [
+              "medium"
+            ],
+            "type": "string",
+            "description": "low, medium, high or critical. Governance may raise it to its policy level, never lower it."
+          },
+          "requestedBy": {
+            "examples": [
+              "Nora Lund"
+            ],
+            "type": "string",
+            "description": "The signed-in manager; the manager does not type it."
+          }
+        }
+      },
+      "ReviseProductDetails": {
+        "required": [
+          "productId",
+          "name",
+          "shortDescription"
+        ],
+        "type": "object",
+        "properties": {
+          "productId": {
+            "examples": [
+              "6a1f3c2e-4b5d-4e8f-9a0b-1c2d3e4f5a61"
+            ],
+            "type": "string",
+            "description": "Set by the ProductDetailPage the task starts from; else picked from the products under management.",
+            "format": "uuid"
+          },
+          "name": {
+            "examples": [
+              "T-Motor Velox V2306 V2 1750KV"
+            ],
+            "type": "string"
+          },
+          "shortDescription": {
+            "examples": [
+              "2306 motor for 6S 5-inch freestyle builds"
+            ],
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "CatalogGovernance",
+      "description": "Approval cases and publication gates for catalog changes (Catalog Governance API, drone-web D-029)."
+    },
+    {
+      "name": "ProductData",
+      "description": "The Product Lifecycle Service in the Product Data bounded context (drone-web D-037). The only writer of product identity, attributes, specifications and lifecycle state."
+    }
+  ]
+}
